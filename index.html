@@ -337,6 +337,34 @@
     .divider{border:none;border-top:1px solid #f0e0d0;margin:0}
     .gap-col{display:flex;flex-direction:column;gap:8px}
 
+    /* ── Chargement automatique : oui / en attente / non ──
+       Une seule ligne en tête de la carte des cassettes, pilotée par le code
+       diag_code de status/full (voir renderDelivery()). Masquée tant que ce
+       poêle n'a rien dit. */
+    #delivery{display:none;align-items:center;gap:10px;border-radius:12px;
+      padding:10px 12px;margin:-2px 0 14px;border:1.5px solid}
+    #delivery.show{display:flex}
+    #delivery .dl-ico{flex:0 0 30px;height:30px;border-radius:50%;display:flex;
+      align-items:center;justify-content:center;font-size:1rem;font-weight:800;color:#fff}
+    #delivery .dl-txt{flex:1;min-width:0}
+    #delivery .dl-head{font-size:.88rem;font-weight:800;line-height:1.2}
+    #delivery .dl-why{font-size:.76rem;line-height:1.3;margin-top:2px;color:#555}
+    #delivery.on  {background:#eaf7ef;border-color:#9fd8b4}
+    #delivery.on   .dl-ico{background:#27ae60}
+    #delivery.on   .dl-head{color:#1e7d45}
+    #delivery.wait{background:#fdf5e6;border-color:#f0cf8f}
+    #delivery.wait .dl-ico{background:#d68910}
+    #delivery.wait .dl-head{color:#9a6208}
+    #delivery.you {background:#fbf1e3;border-color:#e2bd86}
+    #delivery.you  .dl-ico{background:#b9770e}
+    #delivery.you  .dl-head{color:#8a5a0b}
+    #delivery.off {background:#f3f1ef;border-color:#d6cfc8}
+    #delivery.off  .dl-ico{background:#7f7368}
+    #delivery.off  .dl-head{color:#4a4039}
+    #delivery.act {background:#fdecea;border-color:#f1b0a8}
+    #delivery.act  .dl-ico{background:#c0392b}
+    #delivery.act  .dl-head{color:#a03224}
+
     /* ── Mode silencieux ── */
     #silence-toggle:checked + .tgl-sl{background:#c0392b}
 
@@ -678,6 +706,14 @@
   <!-- ── Log Cartridges ── -->
   <div class="card">
     <div class="section-title">Cassettes de bûches</div>
+    <!-- Le poêle chargera-t-il les bûches lui-même ? (renderDelivery()) -->
+    <div id="delivery" role="status" aria-live="polite" data-needs-stove>
+      <div class="dl-ico" id="delivery-ico"></div>
+      <div class="dl-txt">
+        <div class="dl-head" id="delivery-head"></div>
+        <div class="dl-why"  id="delivery-why"></div>
+      </div>
+    </div>
     <div class="cart-grid">
 
       <!-- Gauche -->
@@ -1283,6 +1319,7 @@ let stoveTemp          = null;   // dernière température du poêle (°C) via M
 let setpointVal        = null;   // dernière consigne (°C) via MQTT
 let sysActive          = false;  // system_active depuis status/full
 let faultActive        = false;  // indicateur de panne active
+let stoveDiag          = null;   // dernier diag_code de status/full (null = rien reçu) — voir renderDelivery()
 let inCooldown         = false;  // refroidissement entamé manuellement (optimiste)
 let remoteStateReceived= false;  // true dès que le firmware envoie status/system_state
 let logL               = 0;      // nombre de bûches à gauche
@@ -1539,6 +1576,8 @@ function connect() {
   // précédente ne vaut plus rien.
   stoveSeenMs = 0;
   linkUpSince = 0;
+  stoveDiag = null;     // l'état de chargement d'un autre poêle ne vaut rien ici
+  renderDelivery();
   liveLeaseSentMs = 0;
   linkRefused = false;
   clearTimeout(refusedRetry);
@@ -2055,6 +2094,10 @@ function applyFull(d) {
   if (d.feed_manual !== undefined && !isLocked('feed_mode')) {
     applyFeedMode(!!d.feed_manual);
   }
+  if (d.diag_code !== undefined) {
+    const c = parseInt(d.diag_code);
+    if (!isNaN(c) && c !== stoveDiag) { stoveDiag = c; renderDelivery(); }
+  }
   if (d.system_active !== undefined) sysActive = !!d.system_active;
   if (d.fault !== undefined) setFault(d.fault, d.fault_side, d.fault_ready);
   if (d.joint_active !== undefined) {
@@ -2385,6 +2428,63 @@ function setFeedMode(on) {
   publish('cmd/feed_mode', on ? 'manual' : 'auto');
   showToast(on ? 'Mode semi-automatique — le poêle vous demandera les bûches'
                : 'Mode automatique rétabli');
+}
+
+// ── Chargement automatique : le poêle va-t-il charger les bûches lui-même ? ──
+// Le firmware calcule déjà la réponse : diag_code de status/full
+// (MQTTHandler::computeDiagCode(), DiagnosticCodes.h) donne LA raison la plus
+// importante pour laquelle il ne charge pas, 0 = rien ne l'en empêche. L'app ne
+// refait pas ce calcul (portes, Wi-Fi, verrous…) : elle traduit le code.
+// Numéros = contrat firmware, ajout seulement, jamais renumérotés.
+//   on   → oui, il chargera quand le feu en aura besoin
+//   wait → oui, mais pas encore : ça reprend seul (ou en fermant une porte)
+//   you  → mode semi-automatique : c'est l'utilisateur qui charge
+//   off  → non, voulu (arrêt, refroidissement, « Ne pas déranger »…)
+//   act  → non, et il faut agir (cassettes vides, feu éteint, trappe…)
+// 16/17 (refus d'une insertion manuelle) ne sont publiés que sur status/diag,
+// jamais dans status/full : ils n'entrent pas ici.
+const DELIVERY = {
+  0:  ['on',   'Chargement automatique actif',      'Le poêle ajoute une bûche dès que le feu en a besoin.'],
+  5:  ['wait', 'Chargement automatique en attente', 'Le poêle monte en température ; le chargement commencera ensuite.'],
+  29: ['wait', 'Chargement automatique en attente', 'Le feu prend encore : première bûche automatique 30 min après l\'allumage.'],
+  19: ['wait', 'Chargement automatique en attente', 'Le Wi-Fi vient de revenir : reprise dans un instant.'],
+  14: ['wait', 'Chargement automatique en attente', 'Wi-Fi coupé : reprise dès son retour.'],
+  13: ['wait', 'Chargement automatique en attente', 'Connexion en cours de rétablissement.'],
+  24: ['wait', 'Chargement automatique en attente', 'Fermeture des trappes en cours : reprise à la fin.'],
+  2:  ['wait', 'Chargement automatique en pause',   'Porte du foyer ouverte : refermez-la pour reprendre.'],
+  9:  ['wait', 'Chargement automatique en pause',   'Porte de chargement droite ouverte : refermez-la pour reprendre.'],
+  10: ['wait', 'Chargement automatique en pause',   'Porte de chargement gauche ouverte : refermez-la pour reprendre.'],
+  11: ['wait', 'Chargement automatique en pause',   'Portes de chargement ouvertes : refermez-les pour reprendre.'],
+  21: ['you',  'Mode semi-automatique',             'Pas de chargement automatique : c\'est vous qui ajoutez les bûches, le poêle vous prévient.'],
+  22: ['you',  'Mode semi-automatique',             'Le poêle vous demande une bûche maintenant.'],
+  27: ['off',  'Pas de chargement automatique',     '« Ne pas déranger » : aucune bûche n\'est ajoutée, le feu baisse jusqu\'à extinction.'],
+  28: ['off',  'Pas de chargement automatique',     '« Ne pas déranger » : le feu s\'est éteint et le poêle a refroidi.'],
+  3:  ['off',  'Pas de chargement automatique',     'Poêle à l\'arrêt : appuyez sur Démarrage.'],
+  4:  ['off',  'Pas de chargement automatique',     'Refroidissement en cours.'],
+  7:  ['off',  'Pas de chargement automatique',     'Ventilation réglée à la main : le chargement automatique est coupé.'],
+  1:  ['act',  'Pas de chargement automatique',     'Défaut en cours : voir le message ci-dessus.'],
+  12: ['act',  'Pas de chargement automatique',     'Cassettes vides : rechargez des bûches.'],
+  18: ['act',  'Pas de chargement automatique',     'Le feu s\'est éteint : rechargez et appuyez sur Démarrage.'],
+  20: ['act',  'Pas de chargement automatique',     'Plus de bûches, le poêle s\'est éteint : rechargez et appuyez sur Démarrage.'],
+  23: ['act',  'Pas de chargement automatique',     'Aucune bûche ajoutée à temps, le poêle s\'est éteint : rechargez et appuyez sur Démarrage.'],
+  26: ['act',  'Pas de chargement automatique',     'Le feu n\'a pas pris : rallumez et appuyez sur Démarrage.'],
+  15: ['act',  'Pas de chargement automatique',     'Une trappe n\'est pas bien fermée.'],
+  25: ['act',  'Pas de chargement automatique',     'Une trappe est peut-être restée ouverte : lancez une fermeture forcée.'],
+  6:  ['act',  'Pas de chargement automatique',     'Moteurs désactivés sur le poêle.'],
+  8:  ['act',  'Pas de chargement automatique',     'Chargement automatique désactivé sur le poêle.'],
+};
+const DELIVERY_ICO = { on: '✓', wait: '⏳', you: '🪵', off: '–', act: '!' };
+
+function renderDelivery() {
+  const box = document.getElementById('delivery');
+  if (!box) return;
+  // Code inconnu (firmware plus récent que l'app) : on n'invente rien.
+  const e = stoveDiag === null ? null : DELIVERY[stoveDiag];
+  box.className = e ? 'show ' + e[0] : '';
+  if (!e) return;
+  document.getElementById('delivery-ico').textContent  = DELIVERY_ICO[e[0]];
+  document.getElementById('delivery-head').textContent = e[1];
+  document.getElementById('delivery-why').textContent  = e[2];
 }
 
 function applyFeedMode(on) {
