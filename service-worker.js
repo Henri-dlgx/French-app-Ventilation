@@ -9,7 +9,7 @@ const ICON          = './icon-192.png';
 // Cache suffixé « -demo » : localStorage ET Cache Storage sont cloisonnés par
 // origine et non par chemin, donc la démo et la copie Pages de l'app de
 // production partagent le même stockage sur henri-dlgx.github.io.
-const THROTTLE_CACHE = 'wm-push-throttle-v1-demo';
+const THROTTLE_CACHE = 'wm-push-throttle-v1-vent';
 const COOLDOWN_MS   = 60_000;   // matches the foreground _pushThrottle in index.html
 
 // Service workers get killed and restarted between events, so an in-memory

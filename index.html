@@ -422,6 +422,16 @@
     .mode-chip.active{display:inline-block}
     .mode-chip.silence{background:#2b3a67}
     .mode-banner.feed{background:#b9770e}
+    /* Ventilation manuelle (status/full vent > 0) */
+    .mode-banner.vent{background:#2e6f8e}
+    /* Température figée / sonde incohérente (status/full t_stuck) */
+    .mode-banner.tstuck{background:#7a4a8c;font-size:.9rem;font-weight:600}
+    .mode-banner.tstuck b{display:block;font-size:1rem;margin-bottom:4px}
+    .mode-banner.tstuck button{margin-top:10px;border:0;border-radius:10px;padding:9px 14px;
+      background:#fff;color:#4b2a58;font-weight:700;font-family:inherit;font-size:.9rem;cursor:pointer}
+    .vent-row{display:flex;align-items:center;gap:12px;margin-top:10px}
+    .vent-row input[type=range]{flex:1;accent-color:#2e6f8e}
+    .vent-val{min-width:3.2em;text-align:right;font-weight:700;color:#2e6f8e}
     .mode-chip.sched{background:#1e6b5c}
     .sched-tabs{display:flex;gap:4px;background:#f0e6da;border-radius:9px;padding:3px;margin-bottom:10px}
     .sched-tab{flex:1;border:0;background:transparent;color:#8a6a4f;font-size:.8rem;font-weight:700;
@@ -507,11 +517,10 @@
        vérifie une fonctionnalité, et renvoyer vers le domaine client depuis un
        banc d'essai n'aide personne. -->
   <div class="demo-bar">
-    <b>⚙️ BUILD DE DÉMONSTRATION</b>
-    Banc d'essai servi par GitHub&nbsp;Pages —
-    <span class="demo-url">henri-dlgx.github.io/French-app-Demo</span>.
-    Fonctionnalités en cours de validation ; réglages stockés séparément de
-    l'application stable.
+    <b>⚙️ BUILD VENTILATION MANUELLE</b>
+    App autonome, dérivée de la démo, pour le mode « Ventilation manuelle »
+    (sonde de température en panne). Fonctionnalité en cours de validation ;
+    réglages stockés séparément de la démo et de l'application stable.
   </div>
 
   <!-- ── Header ── -->
@@ -569,6 +578,17 @@
   <!-- ── Chargement manuel en cours (status/full feed_manual, applyFeedMode()) ──
        Classe .active = bandeau affiché. -->
   <div class="mode-banner feed" id="feed-badge">🪵 Mode semi-automatique</div>
+
+  <!-- ── Ventilation manuelle (status/full vent > 0, applyVent()) ── -->
+  <div class="mode-banner vent" id="vent-badge">🌀 Ventilation manuelle — <span id="vent-badge-pct">25</span> %</div>
+
+  <!-- ── Température qui ne bouge plus (status/full t_stuck, applyTempAlert()) ──
+       Le poêle ne bascule jamais tout seul : il prévient, l'utilisateur choisit. -->
+  <div class="mode-banner tstuck" id="tstuck-banner" data-needs-stove>
+    <b>🌡️ Température à vérifier</b>
+    <span id="tstuck-text"></span>
+    <div><button type="button" onclick="setVentMode(true)">Passer en ventilation manuelle</button></div>
+  </div>
 
   <!-- ── Fault banner ── -->
   <div id="fault-banner" data-needs-stove>
@@ -822,6 +842,26 @@
         </div>
         <div style="font-size:.78rem;color:#888">Insertion manuelle des bûches, ventilation automatique. Le poêle régule la température comme d'habitude, mais c'est vous qui rechargez : quand une bûche est nécessaire, il sonne et vous prévient au lieu de la charger lui-même.</div>
         <div id="feed-mode-note" style="font-size:.78rem;font-weight:600;color:#b9770e;margin-top:6px;min-height:1.1em"></div>
+
+        <!-- ── Ventilation manuelle ──
+             cmd/vent_mode + cmd/vent_pct (non retenus ; le poêle garde le choix en
+             NVS et le renvoie dans status/full « vent »). Pour une sonde de
+             température en panne : le ventilateur principal reste au réglage
+             choisi, le ventilateur de refroidissement suit le niveau T. -->
+        <div class="divider" style="margin:16px 0 12px"></div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px">
+          <span style="font-size:.85rem;font-weight:600;color:#5a3015">Ventilation manuelle</span>
+          <label class="tgl"><input type="checkbox" id="vent-mode-toggle" onchange="setVentMode(this.checked)"><span class="tgl-sl"></span></label>
+        </div>
+        <div style="font-size:.78rem;color:#888">Si la sonde de température est en panne : vous choisissez la puissance du ventilateur principal et le poêle la garde, sans regarder la température. Le ventilateur de refroidissement suit toujours le niveau T. Aucune bûche n'est chargée automatiquement : ajoutez-les vous-même. À l'arrêt, le refroidissement dure 1 h si la sonde ne fonctionne pas.</div>
+        <div class="vent-row">
+          <span style="font-size:.8rem;color:#5a3015">Ventilateur</span>
+          <input type="range" id="vent-pct" min="10" max="50" step="5" value="25"
+                 oninput="document.getElementById('vent-pct-val').textContent = this.value + ' %'"
+                 onchange="setVentPct(this.value)" aria-label="Puissance du ventilateur principal">
+          <span class="vent-val" id="vent-pct-val">25 %</span>
+        </div>
+        <div id="vent-mode-note" style="font-size:.78rem;font-weight:600;color:#2e6f8e;margin-top:6px;min-height:1.1em"></div>
 
         <!-- ── Mode silencieux ── -->
         <div class="divider" style="margin:16px 0 12px"></div>
@@ -1210,7 +1250,9 @@ const SWAP_SIDES = false;   // true = inverser gauche/droite par rapport au firm
 // numéro de série, le mot de passe, la programmation et l'acceptation des CGU
 // enregistrés là-bas — et inversement.
 // (app.connectwoodmood.com est une autre origine et n'a jamais été concerné.)
-const LS_NS       = '_demo';
+// Build « Ventilation manuelle » : suffixe propre, pour la même raison vis-à-vis
+// de la démo ET de la production servies sur la même origine.
+const LS_NS       = '_vent';
 const LS          = 'woodmood_cfg'            + LS_NS;
 const LS_ALERTS   = 'woodmood_alerts'         + LS_NS;
 const LS_HOUSE    = 'woodmood_house'          + LS_NS;
@@ -1265,6 +1307,9 @@ let agreeOpened      = false;             // conditions ouvertes pendant cette s
 //                   éteint rejouerait une demande vieille de plusieurs jours et
 //                   l'app réclamerait une bûche pour un foyer froid.
 let feedManual       = false;
+let ventOn           = false;  // status/full vent > 0 — ventilation manuelle
+let ventPct          = (() => { try { const v = parseInt(localStorage.getItem('woodmood_vent_pct' + LS_NS)); return v >= 10 && v <= 50 ? v : 25; } catch (e) { return 25; } })();  // dernier % connu (le poêle ne l'envoie que mode actif)
+let tempAlert        = 0;      // status/full t_stuck : 0 ok, 1 figée, 2 sonde incohérente
 let reloadPending    = false;
 let reloadPromptNum  = 0;
 let reloadRaisedMs   = 0;
@@ -2088,6 +2133,11 @@ function applyFull(d) {
   if (d.feed_manual !== undefined && !isLocked('feed_mode')) {
     applyFeedMode(!!d.feed_manual);
   }
+  if (d.vent !== undefined && !isLocked('vent_mode')) {
+    const v = parseInt(d.vent) || 0;
+    applyVent(v > 0, (v > 0 && !isLocked('vent_pct')) ? v : null);
+  }
+  if (d.t_stuck !== undefined) applyTempAlert(parseInt(d.t_stuck) || 0);
   if (d.diag_code !== undefined) {
     const c = parseInt(d.diag_code);
     if (!isNaN(c) && c !== stoveDiag) { stoveDiag = c; renderDelivery(); }
@@ -2413,6 +2463,66 @@ function setFaultMsg(msg) {
 // bûche est due change de conséquence : rien ne bouge, le poêle sonne et
 // demande. C'est ReloadPrompt qui porte cette demande, côté firmware.
 
+// ============================================================
+// VENTILATION MANUELLE  (cmd/vent_mode, cmd/vent_pct)
+// ============================================================
+// Pour une sonde de température en panne. Choix de l'utilisateur uniquement :
+// le poêle ne passe jamais tout seul dans ce mode ni n'en sort (Henri, 20 déc.
+// 2026). Il prévient seulement quand la température ne bouge plus
+// (status/full t_stuck, notification « Température à vérifier »).
+// Ventilateur principal = le % choisi (10–50), refroidissement = niveau T,
+// pas de chargement automatique, pas de phase de démarrage.
+function setVentMode(on) {
+  // Même verrou optimiste que cmd/feed_mode : commande non retenue, l'écho
+  // arrive au prochain status/full.
+  lockField('vent_mode');
+  if (!publish('cmd/vent_mode', on ? 'manual' : 'auto')) { applyVent(ventOn, null); return; }
+  applyVent(on, null);
+  showToast(on ? 'Ventilation manuelle — ventilateur à ' + ventPct + ' %, ajoutez les bûches vous-même'
+               : 'Ventilation automatique rétablie');
+}
+
+function setVentPct(v) {
+  const pct = Math.max(10, Math.min(50, parseInt(v) || 25));
+  lockField('vent_pct');
+  if (!publish('cmd/vent_pct', String(pct))) return;
+  ventPct = pct;
+  try { localStorage.setItem('woodmood_vent_pct' + LS_NS, String(pct)); } catch (e) {}
+  applyVent(ventOn, pct);
+}
+
+function applyVent(on, pct) {
+  ventOn = !!on;
+  if (pct !== null && pct !== undefined) ventPct = pct;
+  const tog = document.getElementById('vent-mode-toggle');
+  if (tog) tog.checked = ventOn;
+  const sl = document.getElementById('vent-pct');
+  if (sl && document.activeElement !== sl) sl.value = ventPct;
+  const sv = document.getElementById('vent-pct-val');
+  if (sv) sv.textContent = ventPct + ' %';
+  const badge = document.getElementById('vent-badge');
+  if (badge) badge.classList.toggle('active', ventOn);
+  const bp = document.getElementById('vent-badge-pct');
+  if (bp) bp.textContent = ventPct;
+  const note = document.getElementById('vent-mode-note');
+  if (note) note.textContent = ventOn
+    ? 'Le ventilateur principal reste à ' + ventPct + ' %. Pensez à ajouter les bûches.'
+    : '';
+  applyTempAlert(tempAlert);   // la bannière d'alerte se masque en mode manuel
+}
+
+function applyTempAlert(a) {
+  tempAlert = a;
+  const b = document.getElementById('tstuck-banner');
+  if (!b) return;
+  // Déjà en ventilation manuelle : l'alerte n'a plus rien à proposer.
+  b.classList.toggle('active', a > 0 && !ventOn);
+  const t = document.getElementById('tstuck-text');
+  if (t) t.textContent = a === 2
+    ? 'La sonde de température renvoie des valeurs incohérentes. Le poêle continue en automatique sur ces valeurs.'
+    : 'La température du poêle n\'a pas bougé depuis 15 minutes : la sonde est peut-être en panne.';
+}
+
 function setFeedMode(on) {
   // Verrou optimiste : cmd/feed_mode n'est PAS retenu (le firmware garde le
   // mode en NVS et le réémet dans status/full), donc l'écho met un cycle à
@@ -2472,7 +2582,7 @@ const DELIVERY = {
   22: ['red',    DL_OFF,  'Mode semi-automatique : le poêle vous demande une bûche maintenant.'],
   27: ['red',    DL_OFF,  '« Ne pas déranger » : aucune bûche n\'est ajoutée, le feu baisse jusqu\'à extinction.'],
   28: ['red',    DL_OFF,  '« Ne pas déranger » : le feu s\'est éteint et le poêle a refroidi.'],
-  7:  ['red',    DL_OFF,  'Ventilation réglée à la main : le chargement automatique est coupé.'],
+  7:  ['red',    DL_OFF,  'Ventilation manuelle : le chargement automatique est coupé, ajoutez les bûches vous-même.'],
 };
 const DELIVERY_ICO = { green: '✓', yellow: '⏳', red: '✕' };
 

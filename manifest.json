@@ -1,6 +1,6 @@
 {
-  "name": "WoodMood (démo)",
-  "short_name": "WM démo",
+  "name": "WoodMood (ventilation manuelle)",
+  "short_name": "WM ventil.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

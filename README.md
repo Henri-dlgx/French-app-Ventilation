@@ -1,32 +1,48 @@
-# French-app-Demo
+# French-app-Ventilation
 
-Banc d'essai de l'application client WoodMood en français.
+Application client WoodMood en français, **build autonome « Ventilation
+manuelle »**. Dérivée de [`French-app-Demo`](https://github.com/Henri-dlgx/French-app-Demo)
+(`main` e4a4ccb, 18 déc. 2026) ; la démo elle-même n'est pas modifiée.
 
-**https://henri-dlgx.github.io/French-app-Demo/**
+## Ce que ce build ajoute
 
-## À quoi sert ce dépôt
+Un mode **Ventilation manuelle**, pour continuer à faire tourner un poêle dont
+la sonde de température (thermocouple / MAX6675) est en panne :
 
-C'est ici qu'atterrissent les fonctionnalités en cours de validation. Le dépôt
-de production [`WM_App-French`](https://github.com/Henri-dlgx/WM_App-French)
-(servi sur **app.connectwoodmood.com**) ne reçoit que des versions stables.
+- l'utilisateur choisit la puissance du **ventilateur principal** (curseur
+  10–50 %) ; le poêle la garde sans regarder la température ;
+- le **ventilateur de refroidissement** suit toujours le niveau T (et la
+  programmation) ;
+- **aucun chargement automatique** : l'utilisateur ajoute les bûches ;
+- à l'arrêt, refroidissement de **1 h** quand la sonde n'est pas fiable
+  (sinon arrêt à 150 °C comme d'habitude) ;
+- le poêle **ne bascule jamais tout seul** : quand la température ne bouge
+  plus pendant 15 min (ou que la sonde renvoie des valeurs incohérentes
+  pendant 5 min), il envoie une notification « Température à vérifier » et
+  l'app affiche un bandeau avec un bouton « Passer en ventilation manuelle ».
 
-Le flux est donc : *écrire et tester ici → porter dans `WM_App-French` une fois
-la fonctionnalité validée sur un poêle.*
+## Contrat MQTT (firmware HenriLib, branche `claude/probe-fail-vent-levels-084667`)
 
-## Différences volontaires avec la production
+| Sujet | Sens | Contenu |
+|---|---|---|
+| `cmd/vent_mode` | app → poêle, non retenu | `manual` / `auto` |
+| `cmd/vent_pct` | app → poêle, non retenu | `10`–`50` (enregistré même mode coupé) |
+| `status/full` → `vent` | poêle → app | `0` = automatique, sinon % du ventilateur principal |
+| `status/full` → `t_stuck` | poêle → app | `0` ok, `1` température figée 15 min, `2` sonde incohérente 5 min |
 
-Ce ne sont pas des oublis de migration — les reproduire à l'identique dans
-`WM_App-French` serait une erreur :
+Le firmware garde le mode et le % en NVS. Le code diagnostic reste `7`
+(ventilation manuelle — chargement coupé).
+
+Un firmware sans ces champs ne publie ni `vent` ni `t_stuck` : l'app n'affiche
+alors rien de nouveau, et ses commandes sont ignorées (« Unhandled topic »).
+
+## Différences volontaires avec la démo
 
 | Différence | Raison |
 |---|---|
-| Pas de fichier `CNAME` | Un `CNAME` avec `app.connectwoodmood.com` détournerait le domaine des clients vers cette démo. GitHub n'autorise qu'un dépôt par domaine. |
-| Clés `localStorage` suffixées `_demo` | `localStorage` est cloisonné par **origine**, pas par chemin : cette démo et la copie Pages de la production partagent `henri-dlgx.github.io`. Sans suffixe, tester ici écraserait le numéro de série, le mot de passe, la programmation et l'acceptation des CGU enregistrés là-bas. |
-| `start_url` / `scope` relatifs (`./`) | La production est à la racine de son domaine, la démo est sous `/French-app-Demo/`. Un chemin absolu `/` installerait un raccourci vers une page 404. |
-| Bandeau « BUILD DE DÉMONSTRATION », thème ardoise | Cette app pilote un vrai poêle. Il faut voir immédiatement qu'on n'est pas sur la version stable. |
+| Clés `localStorage` suffixées `_vent` | Même origine `henri-dlgx.github.io` que la démo et la copie Pages de la production : sans suffixe propre, les réglages s'écraseraient. |
+| Bandeau « BUILD VENTILATION MANUELLE », nom du manifeste | Impossible de confondre ce build avec la démo ou la version stable. |
+| Cache du service worker `wm-push-throttle-v1-vent` | Pas de partage de cache avec la démo. |
 
-## Numéro de série
-
-Le poêle ciblé se choisit dans le panneau de connexion (numéro de série + mot
-de passe) — rien n'est codé en dur. Pour tester sans toucher à un poêle client,
-utiliser un numéro de série de banc.
+Les différences de la démo avec la production (pas de `CNAME`, chemins
+relatifs, thème ardoise) sont conservées.
