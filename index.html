@@ -579,8 +579,8 @@
        Classe .active = bandeau affiché. -->
   <div class="mode-banner feed" id="feed-badge">🪵 Mode semi-automatique</div>
 
-  <!-- ── Ventilation manuelle (status/full vent > 0, applyVent()) ── -->
-  <div class="mode-banner vent" id="vent-badge">🌀 Ventilation manuelle — <span id="vent-badge-pct">25</span> %</div>
+  <!-- ── Ventilation manuelle (status/full vent = 1, applyVent()) ── -->
+  <div class="mode-banner vent" id="vent-badge">🌀 Ventilation manuelle — <span id="vent-badge-pct">ventilateur 35 %</span></div>
 
   <!-- ── Température qui ne bouge plus (status/full t_stuck, applyTempAlert()) ──
        Le poêle ne bascule jamais tout seul : il prévient, l'utilisateur choisit. -->
@@ -845,23 +845,28 @@
 
         <!-- ── Ventilation manuelle ──
              cmd/vent_mode + cmd/vent_pct (non retenus ; le poêle garde le choix en
-             NVS et le renvoie dans status/full « vent »). Pour une sonde de
-             température en panne : le ventilateur principal reste au réglage
-             choisi, le ventilateur de refroidissement suit le niveau T. -->
+             NVS et le renvoie dans status/full « vent » 0/1 et « vent_lvl » 0–100).
+             Pour une sonde de température en panne : le ventilateur principal
+             reste au réglage choisi, le ventilateur de refroidissement suit le
+             niveau T. Masquée tant que le poêle n'a pas envoyé « vent » : un
+             firmware qui ne connaît pas ce mode ignorerait la commande et la
+             bascule mentirait. -->
+        <div id="vent-section" hidden>
         <div class="divider" style="margin:16px 0 12px"></div>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px">
           <span style="font-size:.85rem;font-weight:600;color:#5a3015">Ventilation manuelle</span>
           <label class="tgl"><input type="checkbox" id="vent-mode-toggle" onchange="setVentMode(this.checked)"><span class="tgl-sl"></span></label>
         </div>
-        <div style="font-size:.78rem;color:#888">Si la sonde de température est en panne : vous choisissez la puissance du ventilateur principal et le poêle la garde, sans regarder la température. Le ventilateur de refroidissement suit toujours le niveau T. Aucune bûche n'est chargée automatiquement : ajoutez-les vous-même. À l'arrêt, le refroidissement dure 1 h si la sonde ne fonctionne pas.</div>
+        <div style="font-size:.78rem;color:#888">Si la sonde de température est en panne : vous choisissez la puissance du ventilateur principal (0 % = arrêté) et le poêle la garde, sans regarder la température. Le ventilateur de refroidissement suit toujours le niveau T. Le poêle ne charge aucune bûche et ne s'arrête jamais tout seul : ajoutez les bûches vous-même et appuyez sur Arrêt quand vous avez fini. À l'arrêt, le refroidissement dure 1 h si la sonde ne fonctionne pas.</div>
         <div class="vent-row">
           <span style="font-size:.8rem;color:#5a3015">Ventilateur</span>
-          <input type="range" id="vent-pct" min="10" max="50" step="5" value="25"
-                 oninput="document.getElementById('vent-pct-val').textContent = this.value + ' %'"
+          <input type="range" id="vent-pct" min="0" max="100" step="5" value="35"
+                 oninput="document.getElementById('vent-pct-val').textContent = ventLabel(this.value)"
                  onchange="setVentPct(this.value)" aria-label="Puissance du ventilateur principal">
-          <span class="vent-val" id="vent-pct-val">25 %</span>
+          <span class="vent-val" id="vent-pct-val">35 %</span>
         </div>
         <div id="vent-mode-note" style="font-size:.78rem;font-weight:600;color:#2e6f8e;margin-top:6px;min-height:1.1em"></div>
+        </div>
 
         <!-- ── Mode silencieux ── -->
         <div class="divider" style="margin:16px 0 12px"></div>
@@ -1307,8 +1312,13 @@ let agreeOpened      = false;             // conditions ouvertes pendant cette s
 //                   éteint rejouerait une demande vieille de plusieurs jours et
 //                   l'app réclamerait une bûche pour un foyer froid.
 let feedManual       = false;
-let ventOn           = false;  // status/full vent > 0 — ventilation manuelle
-let ventPct          = (() => { try { const v = parseInt(localStorage.getItem('woodmood_vent_pct' + LS_NS)); return v >= 10 && v <= 50 ? v : 25; } catch (e) { return 25; } })();  // dernier % connu (le poêle ne l'envoie que mode actif)
+let ventOn           = false;  // status/full vent = 1 — ventilation manuelle
+let ventSupported    = false;  // le poêle a envoyé « vent » au moins une fois (sinon section masquée)
+// Niveau du ventilateur principal tel que l'utilisateur le voit : 0–100 %, 0 = arrêté.
+// Le firmware le convertit en vitesse réelle (1–100 → 12–50 %) et le renvoie dans
+// status/full « vent_lvl ». Clé « _lvl » : l'ancienne « woodmood_vent_pct » était un % réel.
+let ventPct          = (() => { try { const v = parseInt(localStorage.getItem('woodmood_vent_lvl' + LS_NS)); return v >= 0 && v <= 100 ? v : 35; } catch (e) { return 35; } })();
+function ventLabel(v) { v = parseInt(v) || 0; return v <= 0 ? 'Arrêt' : v + ' %'; }
 let tempAlert        = 0;      // status/full t_stuck : 0 ok, 1 figée, 2 sonde incohérente
 let reloadPending    = false;
 let reloadPromptNum  = 0;
@@ -2133,9 +2143,15 @@ function applyFull(d) {
   if (d.feed_manual !== undefined && !isLocked('feed_mode')) {
     applyFeedMode(!!d.feed_manual);
   }
+  if (d.vent !== undefined && !ventSupported) {
+    ventSupported = true;
+    const sec = document.getElementById('vent-section');
+    if (sec) sec.hidden = false;
+  }
   if (d.vent !== undefined && !isLocked('vent_mode')) {
     const v = parseInt(d.vent) || 0;
-    applyVent(v > 0, (v > 0 && !isLocked('vent_pct')) ? v : null);
+    const lvl = d.vent_lvl !== undefined ? parseInt(d.vent_lvl) : NaN;
+    applyVent(v > 0, (!isNaN(lvl) && lvl >= 0 && lvl <= 100 && !isLocked('vent_pct')) ? lvl : null);
   }
   if (d.t_stuck !== undefined) applyTempAlert(parseInt(d.t_stuck) || 0);
   if (d.diag_code !== undefined) {
@@ -2478,16 +2494,17 @@ function setVentMode(on) {
   lockField('vent_mode');
   if (!publish('cmd/vent_mode', on ? 'manual' : 'auto')) { applyVent(ventOn, null); return; }
   applyVent(on, null);
-  showToast(on ? 'Ventilation manuelle — ventilateur à ' + ventPct + ' %, ajoutez les bûches vous-même'
+  showToast(on ? 'Ventilation manuelle — ventilateur ' + (ventPct > 0 ? 'à ' + ventPct + ' %' : 'arrêté') + ', ajoutez les bûches vous-même'
                : 'Ventilation automatique rétablie');
 }
 
 function setVentPct(v) {
-  const pct = Math.max(10, Math.min(50, parseInt(v) || 25));
+  const n = parseInt(v);
+  const pct = Math.max(0, Math.min(100, isNaN(n) ? 35 : n));
   lockField('vent_pct');
-  if (!publish('cmd/vent_pct', String(pct))) return;
+  if (!publish('cmd/vent_pct', String(pct))) { applyVent(ventOn, null); return; }
   ventPct = pct;
-  try { localStorage.setItem('woodmood_vent_pct' + LS_NS, String(pct)); } catch (e) {}
+  try { localStorage.setItem('woodmood_vent_lvl' + LS_NS, String(pct)); } catch (e) {}
   applyVent(ventOn, pct);
 }
 
@@ -2497,17 +2514,18 @@ function applyVent(on, pct) {
   const tog = document.getElementById('vent-mode-toggle');
   if (tog) tog.checked = ventOn;
   const sl = document.getElementById('vent-pct');
-  if (sl && document.activeElement !== sl) sl.value = ventPct;
+  const dragging = sl && document.activeElement === sl;   // ne pas écraser un glissement en cours
+  if (sl && !dragging) sl.value = ventPct;
   const sv = document.getElementById('vent-pct-val');
-  if (sv) sv.textContent = ventPct + ' %';
+  if (sv && !dragging) sv.textContent = ventLabel(ventPct);
   const badge = document.getElementById('vent-badge');
   if (badge) badge.classList.toggle('active', ventOn);
   const bp = document.getElementById('vent-badge-pct');
-  if (bp) bp.textContent = ventPct;
+  if (bp) bp.textContent = ventPct > 0 ? 'ventilateur ' + ventPct + ' %' : 'ventilateur arrêté';
   const note = document.getElementById('vent-mode-note');
-  if (note) note.textContent = ventOn
-    ? 'Le ventilateur principal reste à ' + ventPct + ' %. Pensez à ajouter les bûches.'
-    : '';
+  if (note) note.textContent = !ventOn ? ''
+    : ventPct > 0 ? 'Le ventilateur principal reste à ' + ventPct + ' %. Pensez à ajouter les bûches.'
+                  : 'Le ventilateur principal est arrêté. Pensez à ajouter les bûches.';
   applyTempAlert(tempAlert);   // la bannière d'alerte se masque en mode manuel
 }
 
